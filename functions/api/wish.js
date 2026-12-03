@@ -95,7 +95,7 @@ export async function onRequestPost(context) {
       }
     }
 
-    // 3. 呼叫 Gemma 4 31B
+       // 3. 呼叫 Gemma 4 31B
     const apiKey = env.GEMINI_API_KEY;
     if (!apiKey) {
       return new Response(JSON.stringify({ error: "尚未設定 GEMINI_API_KEY 環境變數" }), { status: 500 });
@@ -134,8 +134,8 @@ export async function onRequestPost(context) {
     const promptBody = {
       contents: [{ role: "user", parts: [{ text: promptText }] }],
       generationConfig: {
-        temperature: 0.65,
-        responseMimeType: "application/json"
+        temperature: 0.65
+        // 已移除 responseMimeType: "application/json"，避免 Gemma 模型報 400 錯誤
       }
     };
 
@@ -146,42 +146,16 @@ export async function onRequestPost(context) {
     });
 
     if (!apiResponse.ok) {
+      const errDetail = await apiResponse.json().catch(() => ({}));
       return new Response(JSON.stringify({ 
-        error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！" 
+        error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！",
+        debug_status: apiResponse.status,
+        debug_msg: errDetail.error?.message || "API 回應異常"
       }), { status: 503 });
     }
 
     const apiData = await apiResponse.json();
 
-    const parts = apiData.candidates?.[0]?.content?.parts || [];
-    const fullText = parts.filter(p => !p.thought).map(p => p.text || "").join("\n");
-    const parsedData = parseModelJsonResponse(fullText);
-    const finalPayload = JSON.stringify(parsedData);
-
-    // 4. 僅寫入許願結果快取（已移除 log: 時間日誌）
-    if (env.WISHER_KV && waitUntil) {
-      waitUntil(env.WISHER_KV.put(cacheKey, finalPayload));
-    }
-
-    // 📊【Analytics Engine 埋點 3】：全新 AI 生成 (MISS)
-    if (env.WISHER_ANALYTICS) {
-      env.WISHER_ANALYTICS.writeDataPoint({
-        blobs: [cleanWish, "MISS"],
-        doubles: [cleanWish.length, Date.now() - startTime],
-        indexes: [cleanWish.substring(0, 32)]
-      });
-    }
-
-    return new Response(finalPayload, {
-      headers: { "Content-Type": "application/json; charset=utf-8", "X-Cache-Status": "MISS" }
-    });
-
-  } catch (err) {
-    return new Response(JSON.stringify({ 
-      error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！" 
-    }), { status: 503 });
-  }
-}
 
 function parseModelJsonResponse(text) {
   if (!text) throw new Error("精靈沒有給予任何回應");
