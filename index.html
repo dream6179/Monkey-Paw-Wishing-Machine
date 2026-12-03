@@ -19,6 +19,7 @@
 </head>
 <body>
 
+  <!-- 主卡片容器 -->
   <div class="container">
     <div class="header-bar">
       <h1>🪬 猴爪許願機</h1>
@@ -30,34 +31,38 @@
     </div>
 
     <div class="wish-box">
-      <!-- 1. 輸入框加上字數限制 -->
-<textarea id="wishInput" maxlength="100" placeholder="寫下你的願望（100字以內）...（例如：我希望能獲得1億元）"></textarea>
-
+      <textarea id="wishInput" maxlength="100" placeholder="寫下你的願望（100字以內）...（例如：我希望能獲得1億元）"></textarea>
       <button id="wishBtn" onclick="makeWish()">向猴爪許願</button>
     </div>
 
     <div class="loading" id="loading">猴爪正在實現願望<span class="dots"></span></div>
 
     <!-- 許願結果卡片 -->
-<div class="result-card" id="resultCard">
-  <div class="result-section">
-    <h3>【願望實現】</h3>
-    <p id="grantedText"></p>
-  </div>
-  <div class="result-section">
-    <h3>【慘痛代價】</h3>
-    <p id="costText"></p>
-  </div>
+    <div class="result-card" id="resultCard">
+      <div class="result-section">
+        <h3>【願望實現】</h3>
+        <p id="grantedText"></p>
+      </div>
+      <div class="result-section">
+        <h3>【慘痛代價】</h3>
+        <p id="costText"></p>
+      </div>
 
-  <button class="share-btn" onclick="shareWishResult()">🔗 將這個契約分享給好友</button>
+      <button class="share-btn" onclick="shareWishResult()">🔗 將這個契約分享給好友</button>
 
-  <!-- 右下角極低調小腳註按鈕 -->
-  <div class="card-footer">
-    <button class="report-link-btn" onclick="openReportForm()" title="回報內容">🚩 回報</button>
-  </div>
-</div>
-    
-  <!-- ⚙️ 設定與說明 Modal 彈窗 -->
+      <!-- 右下角極低調小腳註按鈕 -->
+      <div class="card-footer">
+        <button class="report-link-btn" onclick="openReportForm()" title="回報內容">🚩 回報</button>
+      </div>
+    </div>
+
+    <!-- 免責聲明腳註（收在主卡片最底部） -->
+    <footer class="disclaimer">
+      本服務由AI驅動，生成內容可能會出錯，僅供娛樂用途。
+    </footer>
+  </div> <!-- container 正確結尾 -->
+
+  <!-- ⚙️ 設定與說明 Modal 彈窗（獨立在 container 外面） -->
   <div id="settingsModal" class="modal-overlay" onclick="handleOverlayClick(event)">
     <div class="modal-content">
       <div class="modal-header">
@@ -102,67 +107,60 @@
     let totalWishes = 0;
     let lastWishResult = null;
 
-    // 2. JavaScript 中的 makeWish 加上 3 秒防刷冷卻
-async function makeWish() {
-  const input = document.getElementById('wishInput');
-  const wish = input.value.trim();
+    async function makeWish() {
+      const input = document.getElementById('wishInput');
+      const wish = input.value.trim();
 
-  if (!wish) {
-    alert('請先寫下你的願望！');
-    return;
-  }
+      if (!wish) {
+        alert('請先寫下你的願望！');
+        return;
+      }
 
-  if (wish.length > 100) {
-    alert('願望過長，請控制在 100 字以內！');
-    return;
-  }
+      if (wish.length > 100) {
+        alert('願望過長，請控制在 100 字以內！');
+        return;
+      }
 
-  const btn = document.getElementById('wishBtn');
-  const loading = document.getElementById('loading');
-  const resultCard = document.getElementById('resultCard');
+      const btn = document.getElementById('wishBtn');
+      const loading = document.getElementById('loading');
+      const resultCard = document.getElementById('resultCard');
 
-  // 鎖定按鈕
-  btn.disabled = true;
-  loading.style.display = 'block';
-  resultCard.style.display = 'none';
+      btn.disabled = true;
+      loading.style.display = 'block';
+      resultCard.style.display = 'none';
 
-  try {
-    const response = await fetch('/api/wish', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wish })
-    });
+      try {
+        const response = await fetch('/api/wish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ wish })
+        });
 
-    const data = await response.json();
+        const data = await response.json();
 
-    if (!response.ok) throw new Error(data.error || '願望被現實拒絕了');
+        if (!response.ok) throw new Error(data.error || '願望被現實拒絕了');
 
-    lastWishResult = { wish, ...data };
+        lastWishResult = { wish, ...data };
 
-    document.getElementById('grantedText').innerText = data.granted;
-    document.getElementById('costText').innerText = data.cost;
+        document.getElementById('grantedText').innerText = data.granted;
+        document.getElementById('costText').innerText = data.cost;
 
-    resultCard.style.display = 'block';
+        resultCard.style.display = 'block';
+        document.getElementById('modalReportBtn').style.display = 'block';
 
-    document.getElementById('modalReportBtn').style.display = 'block';
+        totalWishes++;
+        document.getElementById('wishCounter').innerText = totalWishes;
 
-    totalWishes++;
-    document.getElementById('wishCounter').innerText = totalWishes;
+      } catch (err) {
+        alert('許願失敗：' + err.message);
+      } finally {
+        loading.style.display = 'none';
+        setTimeout(() => {
+          btn.disabled = false;
+        }, 3000);
+      }
+    }
 
-  } catch (err) {
-    alert('許願失敗：' + err.message);
-  } finally {
-    loading.style.display = 'none';
-    
-    // ⏳ 3 秒防刷冷卻倒數，防止使用者狂按爆擊 API
-    setTimeout(() => {
-      btn.disabled = false;
-    }, 3000);
-  }
-}
-
-
-    // 🚩 執行檢舉功能
     async function sendReport(reason) {
       if (!lastWishResult) {
         alert('目前沒有可回報的許願結果！');
@@ -204,17 +202,16 @@ async function makeWish() {
       openReportForm();
     }
 
-    // ⚙️ 設定區功能：複製「邀請文案 + 網站連結」
-function copySiteUrl() {
-  const url = window.location.href;
-  const shareText = `【🪬 猴爪許願機】\n天下沒有免費的午餐，每個人必須為自己的選擇付出代價... 🪬\n\n👉 快來向猴爪許願，看看你需要付出什麼代價：\n${url}`;
+    function copySiteUrl() {
+      const url = window.location.href;
+      const shareText = `【🪬 猴爪許願機】\n天下沒有免費的午餐，每個人必須為自己的選擇付出代價... 🪬\n\n👉 快來向猴爪許願，看看你需要付出什麼代價：\n${url}`;
 
-  navigator.clipboard.writeText(shareText).then(() => {
-    alert('已成功複製邀請訊息與連結！快去貼給朋友吧！');
-  }).catch(() => {
-    alert('複製失敗，請手動複製網址：\n' + url);
-  });
-}
+      navigator.clipboard.writeText(shareText).then(() => {
+        alert('已成功複製邀請訊息與連結！快去貼給朋友吧！');
+      }).catch(() => {
+        alert('複製失敗，請手動複製網址：\n' + url);
+      });
+    }
 
     async function shareSiteNative() {
       const shareData = {
@@ -234,44 +231,40 @@ function copySiteUrl() {
       }
     }
 
-    // 🎯 統一複製完整許願契約 + 網址
-async function shareWishResult() {
-  const shareUrl = window.location.href;
-  
-  // 組合排版漂亮的文字卡片
-  let shareText = `【🪬 猴爪許願機】\n` +
-              `天下沒有免費的午餐，每個人必須為自己的選擇付出代價...\n\n` +
-              `👉 快來看看你許願要付出什麼代價：\n${shareUrl}`;
+    async function shareWishResult() {
+      const shareUrl = window.location.href;
 
-  if (lastWishResult) {
-    shareText = `【🪬 猴爪許願機】\n` +
-                `我許願：「${lastWishResult.wish}」\n\n` +
-                `✨ 願望實現：${lastWishResult.granted}\n` +
-                `💀 慘痛代價：${lastWishResult.cost}\n\n` +
-                `👉 快來看看向猴爪許願要付出什麼代價：\n${shareUrl}`;
-  }
+      let shareText = `【🪬 猴爪許願機】\n` +
+                  `天下沒有免費的午餐，每個人必須為自己的選擇付出代價...\n\n` +
+                  `👉 快來看看你許願要付出什麼代價：\n${shareUrl}`;
 
-  // 優先嘗試寫入剪貼簿（跨平台最穩定）
-  try {
-    await navigator.clipboard.writeText(shareText);
-    alert('已複製完整許願契約與連結！快去貼給朋友吧！');
-  } catch (err) {
-    // 備援方案：若剪貼簿權限被阻擋，嘗試呼叫原生分享
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: '猴爪許願機 | The Monkey\'s Paw',
-          text: shareText,
-          url: shareUrl
-        });
-      } catch (shareErr) {
-        if (shareErr.name !== 'AbortError') alert('複製失敗，請手動複製網址分享！');
+      if (lastWishResult) {
+        shareText = `【🪬 猴爪許願機】\n` +
+                    `我許願：「${lastWishResult.wish}」\n\n` +
+                    `✨ 願望實現：${lastWishResult.granted}\n` +
+                    `💀 慘痛代價：${lastWishResult.cost}\n\n` +
+                    `👉 快來看看向猴爪許願要付出什麼代價：\n${shareUrl}`;
       }
-    } else {
-      alert('複製失敗，請手動複製網址分享：\n' + shareUrl);
+
+      try {
+        await navigator.clipboard.writeText(shareText);
+        alert('已複製完整許願契約與連結！快去貼給朋友吧！');
+      } catch (err) {
+        if (navigator.share) {
+          try {
+            await navigator.share({
+              title: '猴爪許願機 | The Monkey\'s Paw',
+              text: shareText,
+              url: shareUrl
+            });
+          } catch (shareErr) {
+            if (shareErr.name !== 'AbortError') alert('複製失敗，請手動複製網址分享！');
+          }
+        } else {
+          alert('複製失敗，請手動複製網址分享：\n' + shareUrl);
+        }
+      }
     }
-  }
-}
 
     function toggleModal(show) {
       const modal = document.getElementById('settingsModal');
@@ -288,12 +281,6 @@ async function shareWishResult() {
       });
     }
   </script>
-    
-    <!-- 免責聲明腳註 -->
-<footer class="disclaimer">
-  本服務由AI驅動，生成內容可能會出錯，僅供娛樂用途。
-</footer>
-    <div!>
 
 </body>
 </html>
