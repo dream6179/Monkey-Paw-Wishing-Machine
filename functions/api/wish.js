@@ -32,11 +32,25 @@ const PRESET_CACHE = [
   }
 ];
 
+// 📊 安全寫入 Analytics Engine（失敗不影響主流程，且避免中文/Emoji超過 96 bytes）
+function logAnalytics(env, wish, status, startTime) {
+  if (!env?.WISHER_ANALYTICS) return;
+  try {
+    env.WISHER_ANALYTICS.writeDataPoint({
+      blobs: [wish, status],
+      doubles: [wish.length, Date.now() - startTime],
+      indexes: [status]
+    });
+  } catch (e) {
+    // 靜默忽略分析寫入異常，絕不影響玩家許願
+  }
+}
+
 export async function onRequestPost(context) {
-  const startTime = Date.now(); // ⏱️ 紀錄請求開始時間 (計算毫秒耗時)
+  const startTime = Date.now();
+  const { request, env, waitUntil } = context;
 
   try {
-    const { request, env, waitUntil } = context;
     const { wish } = await request.json();
 
     if (!wish) {
@@ -56,46 +70,25 @@ export async function onRequestPost(context) {
     if (env.WISHER_KV) {
       const cachedData = await env.WISHER_KV.get(cacheKey);
       if (cachedData) {
-        
-        // 📊【Analytics Engine 埋點 1】：命中 KV 快取
-        if (env.WISHER_ANALYTICS) {
-          env.WISHER_ANALYTICS.writeDataPoint({
-            blobs: [cleanWish, "HIT_KV"],
-            doubles: [cleanWish.length, Date.now() - startTime],
-            indexes: [cleanWish.substring(0, 32)]
-          });
-        }
-
+        logAnalytics(env, cleanWish, "HIT_KV", startTime);
         return new Response(cachedData, {
           headers: { "Content-Type": "application/json; charset=utf-8", "X-Cache-Status": "HIT_KV" }
         });
       }
     }
 
-    // 2. 檢查預設快取
+    // 2. 檢查預設快取（直接回傳，不重複浪費 KV 寫入額度）
     for (const item of PRESET_CACHE) {
       if (item.keywords.some(regex => regex.test(cleanWish))) {
         const presetPayload = JSON.stringify(item.response);
-        if (env.WISHER_KV && waitUntil) {
-          waitUntil(env.WISHER_KV.put(cacheKey, presetPayload));
-        }
-
-        // 📊【Analytics Engine 埋點 2】：命中預設防護/快取
-        if (env.WISHER_ANALYTICS) {
-          env.WISHER_ANALYTICS.writeDataPoint({
-            blobs: [cleanWish, "HIT_PRESET"],
-            doubles: [cleanWish.length, Date.now() - startTime],
-            indexes: [cleanWish.substring(0, 32)]
-          });
-        }
-
+        logAnalytics(env, cleanWish, "HIT_PRESET", startTime);
         return new Response(presetPayload, {
           headers: { "Content-Type": "application/json; charset=utf-8", "X-Cache-Status": "HIT_PRESET" }
         });
       }
     }
 
-       // 3. 呼叫 Gemma 4 31B
+    // 3. 呼叫 Gemma 4 31B
     const apiKey = env.GEMINI_API_KEY;
     if (!apiKey) {
       return new Response(JSON.stringify({ error: "尚未設定 GEMINI_API_KEY 環境變數" }), { status: 500 });
@@ -135,7 +128,6 @@ export async function onRequestPost(context) {
       contents: [{ role: "user", parts: [{ text: promptText }] }],
       generationConfig: {
         temperature: 0.65
-        // 已移除 responseMimeType: "application/json"，避免 Gemma 模型報 400 錯誤
       }
     };
 
@@ -147,7 +139,8 @@ export async function onRequestPost(context) {
 
     if (!apiResponse.ok) {
       const errDetail = await apiResponse.json().catch(() => ({}));
-      return new Response(JSON.stringify({ 
+      logAnalytics(env, cleanWish, `API_ERR_${apiResponse.status}`, startTime);
+      return new Response(JSON.stringify({
         error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！",
         debug_status: apiResponse.status,
         debug_msg: errDetail.error?.message || "API 回應異常"
@@ -155,7 +148,37 @@ export async function onRequestPost(context) {
     }
 
     const apiData = await apiResponse.json();
+    const candidate = apiData.candidates?.[0];
+    const parts = candidate?.content?.parts || [];
+    const fullText = parts.filter(p => !p.thought).map(p => p.text || "").join("\n");
 
+    if (!fullText) {
+      throw new Error(`模型未回傳文字 (finishReason: ${candidate?.finishReason || "UNKNOWN"})`);
+    }
+
+    const parsedData = parseModelJsonResponse(fullText);
+    const finalPayload = JSON.stringify(parsedData);
+
+    // 4. 寫入許願結果快取
+    if (env.WISHER_KV && waitUntil) {
+      waitUntil(env.WISHER_KV.put(cacheKey, finalPayload));
+    }
+
+    // 5. 寫入 Analytics Engine (全新 AI 生成)
+    logAnalytics(env, cleanWish, "MISS", startTime);
+
+    return new Response(finalPayload, {
+      headers: { "Content-Type": "application/json; charset=utf-8", "X-Cache-Status": "MISS" }
+    });
+
+  } catch (err) {
+    logAnalytics(env, "ERROR", "EXCEPTION", startTime);
+    return new Response(JSON.stringify({
+      error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！",
+      debug_msg: err.message
+    }), { status: 503 });
+  }
+}
 
 function parseModelJsonResponse(text) {
   if (!text) throw new Error("精靈沒有給予任何回應");
