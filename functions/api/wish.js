@@ -32,12 +32,15 @@ const PRESET_CACHE = [
   }
 ];
 
+// 優先使用 Gemma 4 26B (MoE 速度快、不易塞車)，塞車才切 31B 備援（完全不碰 Gemini 額度）
+const CANDIDATE_MODELS = ["gemma-4-26b-a4b-it", "gemma-4-31b-it"];
+
 // 📊 安全寫入 Analytics Engine（失敗不影響主流程，且避免中文/Emoji超過 96 bytes）
-function logAnalytics(env, wish, status, startTime) {
+function logAnalytics(env, wish, status, startTime, modelUsed = "none") {
   if (!env?.WISHER_ANALYTICS) return;
   try {
     env.WISHER_ANALYTICS.writeDataPoint({
-      blobs: [wish, status],
+      blobs: [wish, status, modelUsed],
       doubles: [wish.length, Date.now() - startTime],
       indexes: [status]
     });
@@ -70,7 +73,7 @@ export async function onRequestPost(context) {
     if (env.WISHER_KV) {
       const cachedData = await env.WISHER_KV.get(cacheKey);
       if (cachedData) {
-        logAnalytics(env, cleanWish, "HIT_KV", startTime);
+        logAnalytics(env, cleanWish, "HIT_KV", startTime, "kv");
         return new Response(cachedData, {
           headers: { "Content-Type": "application/json; charset=utf-8", "X-Cache-Status": "HIT_KV" }
         });
@@ -81,20 +84,18 @@ export async function onRequestPost(context) {
     for (const item of PRESET_CACHE) {
       if (item.keywords.some(regex => regex.test(cleanWish))) {
         const presetPayload = JSON.stringify(item.response);
-        logAnalytics(env, cleanWish, "HIT_PRESET", startTime);
+        logAnalytics(env, cleanWish, "HIT_PRESET", startTime, "preset");
         return new Response(presetPayload, {
           headers: { "Content-Type": "application/json; charset=utf-8", "X-Cache-Status": "HIT_PRESET" }
         });
       }
     }
 
-    // 3. 呼叫 Gemma 4 31B
+    // 3. 依序呼叫 Gemma 4 模型（26B 主力 -> 31B 備援）
     const apiKey = env.GEMINI_API_KEY;
     if (!apiKey) {
       return new Response(JSON.stringify({ error: "尚未設定 GEMINI_API_KEY 環境變數" }), { status: 500 });
     }
-
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent?key=${apiKey}`;
 
     const promptText = `你是一個恪守契約、絕對狡詐且無情的猴爪精靈。
 你的終極目標是讓使用者明白：「世界上沒有捷徑可走，有得必有失，成年人必須為自己的選擇付出代價。」
@@ -131,32 +132,56 @@ export async function onRequestPost(context) {
       }
     };
 
-    const apiResponse = await fetch(geminiUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(promptBody)
-    });
+    let parsedData = null;
+    let usedModel = "";
+    let lastStatus = 503;
+    let lastErrorMsg = "所有模型皆無回應";
 
-    if (!apiResponse.ok) {
-      const errDetail = await apiResponse.json().catch(() => ({}));
-      logAnalytics(env, cleanWish, `API_ERR_${apiResponse.status}`, startTime);
+    for (const model of CANDIDATE_MODELS) {
+      try {
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const apiResponse = await fetch(geminiUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(promptBody)
+        });
+
+        if (!apiResponse.ok) {
+          const errDetail = await apiResponse.json().catch(() => ({}));
+          lastStatus = apiResponse.status;
+          lastErrorMsg = `[${model}] ${errDetail.error?.message || "API 回應異常"}`;
+          continue;
+        }
+
+        const apiData = await apiResponse.json();
+        const candidate = apiData.candidates?.[0];
+        const parts = candidate?.content?.parts || [];
+        const fullText = parts.filter(p => !p.thought).map(p => p.text || "").join("\n");
+
+        if (!fullText) {
+          lastStatus = 500;
+          lastErrorMsg = `[${model}] 模型未回傳文字 (finishReason: ${candidate?.finishReason || "UNKNOWN"})`;
+          continue;
+        }
+
+        parsedData = parseModelJsonResponse(fullText);
+        usedModel = model;
+        break; // 成功解析就跳出迴圈
+      } catch (modelErr) {
+        lastStatus = 500;
+        lastErrorMsg = `[${model}] ${modelErr.message}`;
+      }
+    }
+
+    if (!parsedData) {
+      logAnalytics(env, cleanWish, `API_ERR_${lastStatus}`, startTime, "failed");
       return new Response(JSON.stringify({
         error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！",
-        debug_status: apiResponse.status,
-        debug_msg: errDetail.error?.message || "API 回應異常"
+        debug_status: lastStatus,
+        debug_msg: lastErrorMsg
       }), { status: 503 });
     }
 
-    const apiData = await apiResponse.json();
-    const candidate = apiData.candidates?.[0];
-    const parts = candidate?.content?.parts || [];
-    const fullText = parts.filter(p => !p.thought).map(p => p.text || "").join("\n");
-
-    if (!fullText) {
-      throw new Error(`模型未回傳文字 (finishReason: ${candidate?.finishReason || "UNKNOWN"})`);
-    }
-
-    const parsedData = parseModelJsonResponse(fullText);
     const finalPayload = JSON.stringify(parsedData);
 
     // 4. 寫入許願結果快取
@@ -165,14 +190,18 @@ export async function onRequestPost(context) {
     }
 
     // 5. 寫入 Analytics Engine (全新 AI 生成)
-    logAnalytics(env, cleanWish, "MISS", startTime);
+    logAnalytics(env, cleanWish, "MISS", startTime, usedModel);
 
     return new Response(finalPayload, {
-      headers: { "Content-Type": "application/json; charset=utf-8", "X-Cache-Status": "MISS" }
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Cache-Status": "MISS",
+        "X-Model-Used": usedModel
+      }
     });
 
   } catch (err) {
-    logAnalytics(env, "ERROR", "EXCEPTION", startTime);
+    logAnalytics(env, "ERROR", "EXCEPTION", startTime, "exception");
     return new Response(JSON.stringify({
       error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！",
       debug_msg: err.message
