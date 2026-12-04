@@ -1,4 +1,4 @@
-const CACHE_NAME = 'monkeys-paw-v1';
+const CACHE_NAME = 'monkeys-paw-v2';
 const ASSETS = [
   '/',
   '/index.html',
@@ -14,16 +14,34 @@ self.addEventListener('install', (e) => {
   self.skipWaiting();
 });
 
+// 啟用時自動清除舊版快取
 self.addEventListener('activate', (e) => {
-  e.waitUntil(self.clients.claim());
+  e.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+      )
+    ).then(() => self.clients.claim())
+  );
 });
 
-// 攔截請求：優先使用網路，斷網時退回快取（API 請求除外）
+// 只攔截「同網域」且非 API 的 GET 請求
 self.addEventListener('fetch', (e) => {
-  if (e.request.url.includes('/api/')) {
-    return; // API 請求直接走網絡
+  const url = new URL(e.request.url);
+
+  // 外部網域（如 Cloudflare beacon）、非 GET、或 API 請求一律放行
+  if (
+    e.request.method !== 'GET' ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/')
+  ) {
+    return;
   }
+
   e.respondWith(
-    fetch(e.request).catch(() => caches.match(e.request))
+    fetch(e.request).catch(async () => {
+      const cached = await caches.match(e.request);
+      return cached || Response.error();
+    })
   );
 });
