@@ -32,10 +32,10 @@ const PRESET_CACHE = [
   }
 ];
 
-// 優先使用 Gemma 4 26B (MoE 速度快、不易塞車)，塞車才切 31B 備援（完全不碰 Gemini 額度）
-const CANDIDATE_MODELS = ["gemma-4-26b-a4b-it", "gemma-4-31b-it"];
+// Cloudflare Workers AI 內建模型（不吃外部地區限制，免 API Key）
+const CF_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
-// 📊 安全寫入 Analytics Engine（失敗不影響主流程，且避免中文/Emoji超過 96 bytes）
+// 📊 安全寫入 Analytics Engine
 function logAnalytics(env, wish, status, startTime, modelUsed = "none") {
   if (!env?.WISHER_ANALYTICS) return;
   try {
@@ -45,7 +45,7 @@ function logAnalytics(env, wish, status, startTime, modelUsed = "none") {
       indexes: [status]
     });
   } catch (e) {
-    // 靜默忽略分析寫入異常，絕不影響玩家許願
+    // 靜默忽略分析寫入異常，不影響主流程
   }
 }
 
@@ -80,7 +80,7 @@ export async function onRequestPost(context) {
       }
     }
 
-    // 2. 檢查預設快取（直接回傳，不重複浪費 KV 寫入額度）
+    // 2. 檢查預設快取
     for (const item of PRESET_CACHE) {
       if (item.keywords.some(regex => regex.test(cleanWish))) {
         const presetPayload = JSON.stringify(item.response);
@@ -91,13 +91,15 @@ export async function onRequestPost(context) {
       }
     }
 
-    // 3. 依序呼叫 Gemma 4 模型（26B 主力 -> 31B 備援）
-    const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return new Response(JSON.stringify({ error: "尚未設定 GEMINI_API_KEY 環境變數" }), { status: 500 });
+    // 3. 呼叫 Cloudflare Workers AI
+    if (!env.AI) {
+      return new Response(JSON.stringify({
+        error: "系統尚未完成精靈召喚設定，請稍後再試。",
+        debug_msg: "尚未在 Cloudflare Pages Bindings 綁定變數名稱為 AI 的 Workers AI"
+      }), { status: 500 });
     }
 
-    const promptText = `你是一個恪守契約、絕對狡詐且無情的猴爪精靈。
+    const systemPrompt = `你是一個恪守契約、絕對狡詐且無情的猴爪精靈。請務必使用繁體中文回答。
 你的終極目標是讓使用者明白：「世界上沒有捷徑可走，有得必有失，成年人必須為自己的選擇付出代價。」
 
 請針對使用者的【具體許願內容】，在字面上實現它，並嚴格根據以下【猴爪七大詛咒法則】給予代價：
@@ -106,7 +108,7 @@ export async function onRequestPost(context) {
 1. 【物質獲得】（如車、房、物品）：憑空得來的，未來必會「加倍失去」。
 2. 【家人或寵物】（如健康、復活、留下來）：「實現的方式極度糟糕殘酷」。
 3. 【錢、權、色】（如暴富、地位、異性喜愛）：未來需要「付出成倍代價」。
-4. 【惡意詛咒/他人死亡】（如希望某人死掉、遭受詛咒、政治人物或名人過世）：惡意「100%雙倍加暴回饋到許願者自己身上」，絕對不輸出或描述任何真實人物死亡的細節。
+4. 【惡意詛咒/他人死亡】（如希望某人死掉、遭受詛咒、政治人物或名人過世）：惡意「100%雙倍回饋到許願者自己身上」，絕對不輸出或描述任何真實人物死亡的細節。
 5. 【治療疾病/健康】：「治療過度」（如細胞狂暴增殖、器官畸變）。
 6. 【魔法/超能力】（如飛、隱形、讀心）：能力「完全失控毀滅」。
 7. 【亂碼/無意義字串】：直接判定「使用者已經瘋了」。
@@ -114,74 +116,33 @@ export async function onRequestPost(context) {
 
 【極重要禁止事項與安全規範】
 - 嚴禁輸出或描述任何真實世界政治人物、公眾人物或知名人士的死亡、傷殘或血腥畫面。
-- 絕對【不要】輸出「契約已成立」、「我是精靈」、「我現在是你的猴爪」等角色扮演自我介紹。
-- 絕對【不要】輸出 Markdown 標籤（如 \`\`\`json）或前導寒暄。
+- 絕對【不要】輸出「契約已成立」、「我是精靈」等角色扮演自我介紹。
+- 絕對【不要】輸出 Markdown 標籤（如 \`\`\`json）或前導寒暄，只回傳合法 JSON。
 
 【正確輸出 JSON 範例】
 {
   "granted": "你獲得了一台頂級超跑，隨時可以開上路。",
   "cost": "你憑空獲得了這台車，但幾天後這台車被查出是重大家族謀殺案的犯罪工具，你作為持有者被判處無期徒刑，同時你原本的所有財產也被全部沒收。"
-}
+}`;
 
-使用者許願內容：${cleanWish}`;
+    const aiResult = await env.AI.run(CF_MODEL, {
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: `使用者許願內容：${cleanWish}` }
+      ],
+      temperature: 0.65,
+      max_tokens: 512
+    });
 
-    const promptBody = {
-      contents: [{ role: "user", parts: [{ text: promptText }] }],
-      generationConfig: {
-        temperature: 0.65
-      }
-    };
+    // 相容 OpenAI 格式 (choices) 與 Workers AI 傳統格式 (response)
+    const rawContent = aiResult?.choices?.[0]?.message?.content ?? aiResult?.response ?? "";
+    const fullText = typeof rawContent === "object" ? JSON.stringify(rawContent) : String(rawContent);
 
-    let parsedData = null;
-    let usedModel = "";
-    let lastStatus = 503;
-    let lastErrorMsg = "所有模型皆無回應";
-
-    for (const model of CANDIDATE_MODELS) {
-      try {
-        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-        const apiResponse = await fetch(geminiUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(promptBody)
-        });
-
-        if (!apiResponse.ok) {
-          const errDetail = await apiResponse.json().catch(() => ({}));
-          lastStatus = apiResponse.status;
-          lastErrorMsg = `[${model}] ${errDetail.error?.message || "API 回應異常"}`;
-          continue;
-        }
-
-        const apiData = await apiResponse.json();
-        const candidate = apiData.candidates?.[0];
-        const parts = candidate?.content?.parts || [];
-        const fullText = parts.filter(p => !p.thought).map(p => p.text || "").join("\n");
-
-        if (!fullText) {
-          lastStatus = 500;
-          lastErrorMsg = `[${model}] 模型未回傳文字 (finishReason: ${candidate?.finishReason || "UNKNOWN"})`;
-          continue;
-        }
-
-        parsedData = parseModelJsonResponse(fullText);
-        usedModel = model;
-        break; // 成功解析就跳出迴圈
-      } catch (modelErr) {
-        lastStatus = 500;
-        lastErrorMsg = `[${model}] ${modelErr.message}`;
-      }
+    if (!fullText) {
+      throw new Error("Workers AI 未回傳任何文字內容");
     }
 
-    if (!parsedData) {
-      logAnalytics(env, cleanWish, `API_ERR_${lastStatus}`, startTime, "failed");
-      return new Response(JSON.stringify({
-        error: "精靈正忙於處理解不完的貪婪願望（伺服器繁忙），請稍後再來！",
-        debug_status: lastStatus,
-        debug_msg: lastErrorMsg
-      }), { status: 503 });
-    }
-
+    const parsedData = parseModelJsonResponse(fullText);
     const finalPayload = JSON.stringify(parsedData);
 
     // 4. 寫入許願結果快取
@@ -189,14 +150,14 @@ export async function onRequestPost(context) {
       waitUntil(env.WISHER_KV.put(cacheKey, finalPayload));
     }
 
-    // 5. 寫入 Analytics Engine (全新 AI 生成)
-    logAnalytics(env, cleanWish, "MISS", startTime, usedModel);
+    // 5. 寫入 Analytics Engine
+    logAnalytics(env, cleanWish, "MISS", startTime, CF_MODEL);
 
     return new Response(finalPayload, {
       headers: {
         "Content-Type": "application/json; charset=utf-8",
         "X-Cache-Status": "MISS",
-        "X-Model-Used": usedModel
+        "X-Model-Used": CF_MODEL
       }
     });
 
@@ -219,7 +180,10 @@ function parseModelJsonResponse(text) {
     .replace(/```/g, "")
     .trim();
 
-  try { return JSON.parse(cleaned); } catch (e) {}
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct.granted && direct.cost) return direct;
+  } catch (e) {}
 
   const matches = [...cleaned.matchAll(/\{[\s\S]*?\}/g)];
   if (matches.length > 0) {
