@@ -32,7 +32,7 @@ const PRESET_CACHE = [
   }
 ];
 
-// Cloudflare Workers AI 內建模型（不吃外部地區限制，免 API Key）
+// Cloudflare Workers AI 內建模型
 const CF_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
 // 📊 安全寫入 Analytics Engine
@@ -117,7 +117,7 @@ export async function onRequestPost(context) {
 【極重要禁止事項與安全規範】
 - 嚴禁輸出或描述任何真實世界政治人物、公眾人物或知名人士的死亡、傷殘或血腥畫面。
 - 絕對【不要】輸出「契約已成立」、「我是精靈」等角色扮演自我介紹。
-- 絕對【不要】輸出 Markdown 標籤（如 \`\`\`json）或前導寒暄，只回傳合法 JSON。
+- 絕對【不要】輸出 Markdown 標籤（如 \`\`\`json）或前導寒暄，直接簡短思考並只回傳合法 JSON。
 
 【正確輸出 JSON 範例】
 {
@@ -131,15 +131,16 @@ export async function onRequestPost(context) {
         { role: "user", content: `使用者許願內容：${cleanWish}` }
       ],
       temperature: 0.65,
-      max_tokens: 512
+      max_tokens: 2048
     });
 
     // 相容 OpenAI 格式 (choices) 與 Workers AI 傳統格式 (response)
-    const rawContent = aiResult?.choices?.[0]?.message?.content ?? aiResult?.response ?? "";
+    const msg = aiResult?.choices?.[0]?.message;
+    const rawContent = msg?.content || aiResult?.response || aiResult?.result?.response || "";
     const fullText = typeof rawContent === "object" ? JSON.stringify(rawContent) : String(rawContent);
 
     if (!fullText) {
-      throw new Error("Workers AI 未回傳任何文字內容");
+      throw new Error(`Workers AI 未回傳文字內容 | raw: ${JSON.stringify(aiResult).slice(0, 400)}`);
     }
 
     const parsedData = parseModelJsonResponse(fullText);
@@ -197,5 +198,5 @@ function parseModelJsonResponse(text) {
     }
   }
 
-  throw new Error("許願結果格式解析失敗，請再試一次");
+  throw new Error(`許願結果格式解析失敗 | preview: ${cleaned.slice(0, 200)}`);
 }
